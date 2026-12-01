@@ -1671,6 +1671,51 @@ describe("Fleet execution through /fleet command and fleet tool adapters", () =>
     }
   });
 
+  it("persists resumed members whose clients were stopped as stopped without a pid when a later reset fails", async () => {
+    const h = await createHarness();
+    try {
+      const badWt = (await h.seedMember("bad-reset", "stopped")).worktree;
+      const badGitDir = path.resolve(badWt, await git(badWt, "rev-parse", "--git-dir"));
+      await writeFile(path.join(badGitDir, "index.lock"), "", "utf8");
+
+      await h.runTool({ action: "spawn", name: "live-done", task: "FINISH_NOW:DONE: first run" });
+      await h.runTool({ action: "wait", name: "live-done" });
+      const livePid = (await loadManifest(h.root)).members["live-done"]?.pid;
+
+      const res = await h.runTool({
+        action: "spawn",
+        members: [
+          { name: "live-done", task: "Second run", over: "main" },
+          { name: "bad-reset", task: "Reset fails on index.lock", over: "main" },
+        ],
+      });
+      const after = (await loadManifest(h.root)).members;
+      const actual = {
+        error: res.isError,
+        livePidRecorded: typeof livePid === "number",
+        livePidAlive: !!livePid && isPidAlive(livePid),
+        liveStatus: after["live-done"]?.status,
+        livePid: after["live-done"]?.pid,
+        livePidStartedAt: after["live-done"]?.pidStartedAt,
+        badStatus: after["bad-reset"]?.status,
+        badPid: after["bad-reset"]?.pid,
+      };
+
+      assert.deepEqual(actual, {
+        error: true,
+        livePidRecorded: true,
+        livePidAlive: false,
+        liveStatus: "stopped",
+        livePid: undefined,
+        livePidStartedAt: undefined,
+        badStatus: "stopped",
+        badPid: undefined,
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it("serializes manifest writes and preserves all members across concurrent spawn calls and status updates", async () => {
     const h = await createHarness();
     try {
