@@ -1692,6 +1692,7 @@ describe("Fleet execution through /fleet command and fleet tool adapters", () =>
       const after = (await loadManifest(h.root)).members;
       const actual = {
         error: res.isError,
+        failedOnLaterReset: res.text.includes("bad-reset") && res.text.includes("index.lock"),
         livePidRecorded: typeof livePid === "number",
         livePidAlive: !!livePid && isPidAlive(livePid),
         liveStatus: after["live-done"]?.status,
@@ -1703,6 +1704,7 @@ describe("Fleet execution through /fleet command and fleet tool adapters", () =>
 
       assert.deepEqual(actual, {
         error: true,
+        failedOnLaterReset: true,
         livePidRecorded: true,
         livePidAlive: false,
         liveStatus: "stopped",

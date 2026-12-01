@@ -471,7 +471,7 @@ export class Fleet {
       const createdWorktrees: Array<{ name: string; wt: string; branch: string }> = [];
 
       const attachedWorktrees: string[] = [];
-      const stoppedClients = new Set<string>();
+      const stoppedMembers = new Set<string>();
       const prepared: PreparedSpawn[] = [];
       try {
         // Reversible worktree work first: a failure here leaves resumed members untouched.
@@ -488,8 +488,8 @@ export class Fleet {
         for (const { input, existing, resume, role, spec, model, branch, wt, effectiveOver, range, baseRef } of validated) {
           if (resume) {
             if (this.clients.has(input.name)) {
-              // Stopping detaches the client irreversibly, so rollback must not restore its active state.
-              stoppedClients.add(input.name);
+              // Stopping detaches the client irreversibly. Rollback must not restore its pre-stop status and pid.
+              stoppedMembers.add(input.name);
               await this.stop(input.name);
             }
             if (!input.preserveTask && input.over) {
@@ -547,7 +547,7 @@ export class Fleet {
           await removeWorktree(this.root, wt).catch(() => undefined);
         }
         for (const [name, snap] of prevSnapshots) {
-          if (snap && stoppedClients.has(name)) {
+          if (snap && stoppedMembers.has(name)) {
             snap.status = "stopped";
             snap.pid = undefined;
             snap.pidStartedAt = undefined;
