@@ -1725,14 +1725,18 @@ describe("Fleet execution through /fleet command and fleet tool adapters", () =>
       const badGitDir = path.resolve(badWt, await git(badWt, "rev-parse", "--git-dir"));
       await writeFile(path.join(badGitDir, "index.lock"), "", "utf8");
 
-      await h.runTool({ action: "spawn", name: "exiter", task: "DONE_AND_EXIT:500:DONE: first run" });
+      // Slow worktree creation for the new member so the exiter's client exits during preparation.
+      const hooksDir = path.join(path.resolve(h.root, await git(h.root, "rev-parse", "--git-common-dir")), "hooks");
+      await mkdir(hooksDir, { recursive: true });
+      const hookFile = path.join(hooksDir, "post-checkout");
+
+      await h.runTool({ action: "spawn", name: "exiter", task: "DONE_AND_EXIT:1000:DONE: first run" });
       await h.runTool({ action: "wait", name: "exiter" });
       const exiterPid = (await loadManifest(h.root)).members.exiter?.pid;
-
-      // Slow worktree creation for the new member so the exiter's client exits during preparation.
-      const commonDir = path.resolve(h.root, await git(h.root, "rev-parse", "--git-common-dir"));
-      await writeFile(path.join(commonDir, "hooks", "post-checkout"), "#!/bin/sh\nsleep 2\n", "utf8");
-      await chmod(path.join(commonDir, "hooks", "post-checkout"), 0o755);
+      await writeFile(hookFile, "#!/bin/sh\nsleep 3\n", "utf8");
+      await chmod(hookFile, 0o755);
+      // Fail loudly if the client already exited, so the rollback path cannot pass vacuously.
+      assert.ok(exiterPid && isPidAlive(exiterPid), "exiter client must still run when the batch starts");
 
       const res = await h.runTool({
         action: "spawn",
