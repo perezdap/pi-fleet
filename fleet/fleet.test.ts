@@ -1671,6 +1671,108 @@ describe("Fleet execution through /fleet command and fleet tool adapters", () =>
     }
   });
 
+  it("persists resumed members whose clients were stopped as stopped without a pid when a later reset fails", async () => {
+    const h = await createHarness();
+    try {
+      const badWt = (await h.seedMember("bad-reset", "stopped")).worktree;
+      const badGitDir = path.resolve(badWt, await git(badWt, "rev-parse", "--git-dir"));
+      await writeFile(path.join(badGitDir, "index.lock"), "", "utf8");
+
+      await h.runTool({ action: "spawn", name: "live-done", task: "FINISH_NOW:DONE: first run" });
+      await h.runTool({ action: "wait", name: "live-done" });
+      const livePid = (await loadManifest(h.root)).members["live-done"]?.pid;
+
+      const res = await h.runTool({
+        action: "spawn",
+        members: [
+          { name: "live-done", task: "Second run", over: "main" },
+          { name: "bad-reset", task: "Reset fails on index.lock", over: "main" },
+        ],
+      });
+      const after = (await loadManifest(h.root)).members;
+      const actual = {
+        error: res.isError,
+        failedOnLaterReset: res.text.includes("bad-reset") && res.text.includes("index.lock"),
+        livePidRecorded: typeof livePid === "number",
+        livePidAlive: !!livePid && isPidAlive(livePid),
+        liveStatus: after["live-done"]?.status,
+        livePid: after["live-done"]?.pid,
+        livePidStartedAt: after["live-done"]?.pidStartedAt,
+        badStatus: after["bad-reset"]?.status,
+        badPid: after["bad-reset"]?.pid,
+      };
+
+      assert.deepEqual(actual, {
+        error: true,
+        failedOnLaterReset: true,
+        livePidRecorded: true,
+        livePidAlive: false,
+        liveStatus: "stopped",
+        livePid: undefined,
+        livePidStartedAt: undefined,
+        badStatus: "stopped",
+        badPid: undefined,
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("clears the pid of a resumed member whose client exits on its own during batch preparation when the batch rolls back", async () => {
+    const h = await createHarness();
+    try {
+      const badWt = (await h.seedMember("bad-reset", "stopped")).worktree;
+      const badGitDir = path.resolve(badWt, await git(badWt, "rev-parse", "--git-dir"));
+      await writeFile(path.join(badGitDir, "index.lock"), "", "utf8");
+
+      // Slow worktree creation for the new member so the exiter's client exits during preparation.
+      const hooksDir = path.join(path.resolve(h.root, await git(h.root, "rev-parse", "--git-common-dir")), "hooks");
+      await mkdir(hooksDir, { recursive: true });
+      const hookFile = path.join(hooksDir, "post-checkout");
+
+      await h.runTool({ action: "spawn", name: "exiter", task: "DONE_AND_EXIT:1000:DONE: first run" });
+      await h.runTool({ action: "wait", name: "exiter" });
+      const exiterPid = (await loadManifest(h.root)).members.exiter?.pid;
+      await writeFile(hookFile, "#!/bin/sh\nsleep 3\n", "utf8");
+      await chmod(hookFile, 0o755);
+      // Fail loudly if the client already exited, so the rollback path cannot pass vacuously.
+      assert.ok(exiterPid && isPidAlive(exiterPid), "exiter client must still run when the batch starts");
+
+      const res = await h.runTool({
+        action: "spawn",
+        members: [
+          { name: "exiter", task: "Second run" },
+          { name: "slow-new", task: "Worktree creation waits on the hook" },
+          { name: "bad-reset", task: "Reset fails on index.lock", over: "main" },
+        ],
+      });
+      const after = (await loadManifest(h.root)).members;
+      const actual = {
+        error: res.isError,
+        failedOnLaterReset: res.text.includes("bad-reset") && res.text.includes("index.lock"),
+        exiterPidRecorded: typeof exiterPid === "number",
+        exiterPidAlive: !!exiterPid && isPidAlive(exiterPid),
+        exiterStatus: after.exiter?.status,
+        exiterPid: after.exiter?.pid,
+        exiterPidStartedAt: after.exiter?.pidStartedAt,
+        slowNewInManifest: "slow-new" in after,
+      };
+
+      assert.deepEqual(actual, {
+        error: true,
+        failedOnLaterReset: true,
+        exiterPidRecorded: true,
+        exiterPidAlive: false,
+        exiterStatus: "done",
+        exiterPid: undefined,
+        exiterPidStartedAt: undefined,
+        slowNewInManifest: false,
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it("serializes manifest writes and preserves all members across concurrent spawn calls and status updates", async () => {
     const h = await createHarness();
     try {
