@@ -1718,6 +1718,57 @@ describe("Fleet execution through /fleet command and fleet tool adapters", () =>
     }
   });
 
+  it("clears the pid of a resumed member whose client exits on its own during batch preparation when the batch rolls back", async () => {
+    const h = await createHarness();
+    try {
+      const badWt = (await h.seedMember("bad-reset", "stopped")).worktree;
+      const badGitDir = path.resolve(badWt, await git(badWt, "rev-parse", "--git-dir"));
+      await writeFile(path.join(badGitDir, "index.lock"), "", "utf8");
+
+      await h.runTool({ action: "spawn", name: "exiter", task: "DONE_AND_EXIT:500:DONE: first run" });
+      await h.runTool({ action: "wait", name: "exiter" });
+      const exiterPid = (await loadManifest(h.root)).members.exiter?.pid;
+
+      // Slow worktree creation for the new member so the exiter's client exits during preparation.
+      const commonDir = path.resolve(h.root, await git(h.root, "rev-parse", "--git-common-dir"));
+      await writeFile(path.join(commonDir, "hooks", "post-checkout"), "#!/bin/sh\nsleep 2\n", "utf8");
+      await chmod(path.join(commonDir, "hooks", "post-checkout"), 0o755);
+
+      const res = await h.runTool({
+        action: "spawn",
+        members: [
+          { name: "exiter", task: "Second run" },
+          { name: "slow-new", task: "Worktree creation waits on the hook" },
+          { name: "bad-reset", task: "Reset fails on index.lock", over: "main" },
+        ],
+      });
+      const after = (await loadManifest(h.root)).members;
+      const actual = {
+        error: res.isError,
+        failedOnLaterReset: res.text.includes("bad-reset") && res.text.includes("index.lock"),
+        exiterPidRecorded: typeof exiterPid === "number",
+        exiterPidAlive: !!exiterPid && isPidAlive(exiterPid),
+        exiterStatus: after.exiter?.status,
+        exiterPid: after.exiter?.pid,
+        exiterPidStartedAt: after.exiter?.pidStartedAt,
+        slowNewInManifest: "slow-new" in after,
+      };
+
+      assert.deepEqual(actual, {
+        error: true,
+        failedOnLaterReset: true,
+        exiterPidRecorded: true,
+        exiterPidAlive: false,
+        exiterStatus: "done",
+        exiterPid: undefined,
+        exiterPidStartedAt: undefined,
+        slowNewInManifest: false,
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it("serializes manifest writes and preserves all members across concurrent spawn calls and status updates", async () => {
     const h = await createHarness();
     try {

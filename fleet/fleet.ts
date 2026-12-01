@@ -468,6 +468,9 @@ export class Fleet {
       const prevSnapshots = new Map<string, Member | undefined>(
         validated.map(({ input, existing }) => [input.name, existing ? { ...existing } : undefined]),
       );
+      const attachedAtSnapshot = new Set(
+        validated.filter(({ input }) => this.clients.has(input.name)).map(({ input }) => input.name),
+      );
       const createdWorktrees: Array<{ name: string; wt: string; branch: string }> = [];
 
       const attachedWorktrees: string[] = [];
@@ -490,7 +493,7 @@ export class Fleet {
             if (this.clients.has(input.name)) {
               // Stopping detaches the client irreversibly. Rollback must not restore its pre-stop status and pid.
               stoppedMembers.add(input.name);
-              await this.stop(input.name);
+              await this.stop(input.name, false);
             }
             if (!input.preserveTask && input.over) {
               await git(wt, "reset", "--hard", baseRef);
@@ -547,8 +550,10 @@ export class Fleet {
           await removeWorktree(this.root, wt).catch(() => undefined);
         }
         for (const [name, snap] of prevSnapshots) {
-          if (snap && stoppedMembers.has(name)) {
-            snap.status = "stopped";
+          // A client that was stopped or exited on its own since the snapshot leaves a dead pid in it.
+          const stopped = stoppedMembers.has(name);
+          if (snap && (stopped || (attachedAtSnapshot.has(name) && !this.clients.has(name)))) {
+            if (stopped) snap.status = "stopped";
             snap.pid = undefined;
             snap.pidStartedAt = undefined;
             snap.updatedAt = Date.now();
